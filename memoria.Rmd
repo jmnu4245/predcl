@@ -129,29 +129,73 @@ Entre predictores, las dos superficies construidas están muy correlacionadas ($
 
 ## Modelos
 
-Sea $y$ el valor de una vivienda, $\boldsymbol x$ sus $D$ predictores y $\hat y$ la predicción. Todo modelo se mueve entre dos fuentes de error: el *sesgo* (es demasiado rígido para la relación real) y la *varianza* (cambia mucho si cambian los datos de entrenamiento). Los cinco modelos ocupan posiciones distintas en ese compromiso.
+Sea $y\in\mathbb{R}$ el valor de una vivienda, $\boldsymbol x\in\mathbb{R}^{D}$ el vector de predictores y $\hat y \in \mathbb{R}$ la predicción. A continuación se exponen los modelos a utilizar mediante una breve explicación teórica y un posicionamiento dentro del compromiso sesgo-varianza.
 
-**MCO (referencia).** Supone una relación lineal, $\hat y=w_0+\boldsymbol w^\top\boldsymbol x$, y elige los coeficientes que minimizan la suma de cuadrados de los residuos, $\text{RSS}(\boldsymbol w)=\sum_n (y_n-\hat y_n)^2$. Tiene poca varianza y es el más interpretable —cada coeficiente es el efecto de una característica a igualdad de las demás—, pero tiene sesgo si la relación real no es lineal.
+**MCO (referencia).**
 
-**Elastic Net** [@zou2005]. Es el mismo modelo lineal, pero los coeficientes minimizan la suma de cuadrados más una penalización sobre su tamaño:
-$$\tfrac{1}{2N}\,\text{RSS}(\boldsymbol w)+\lambda\left[\alpha\lVert\boldsymbol w\rVert_1+\tfrac{1-\alpha}{2}\lVert\boldsymbol w\rVert_2^2\right].$$
-Con $\alpha=0$ (Ridge) los coeficientes se encogen hacia cero; con $\alpha=1$ (Lasso) algunos se anulan, lo que equivale a seleccionar variables; los valores intermedios combinan ambos efectos. $\lambda\ge 0$ fija la intensidad: con $\lambda=0$ se recupera MCO. La penalización introduce sesgo a cambio de reducir varianza, y compensa cuando hay muchos predictores o están muy correlacionados. Como depende de la escala de los predictores, estos se estandarizan. Elegimos $\alpha\in\{0;\,0,25;\,0,5;\,0,75;\,1\}$ y $\lambda$ por validación cruzada.
+El modelo lineal es el punto de partida y la referencia con la que compararemos el resto de métodos, pues es el modelo más interpretable. Su arquitectura es
 
-**kNN** [@altman1992]. No supone ninguna forma funcional: predice con la media de las $k$ viviendas de entrenamiento más parecidas, $\hat y(\boldsymbol x)=\tfrac1k\sum_{n\in N_k(\boldsymbol x)}y_n$, donde $N_k(\boldsymbol x)$ son los $k$ vecinos más próximos en distancia euclídea. Es la versión estadística del método de «comparables» de los tasadores. Con $k$ pequeño el modelo es muy flexible (poco sesgo, mucha varianza) y con $k$ grande, muy suave. La distancia exige estandarizar los predictores, y pierde sentido cuando hay muchos. Elegimos $k$ entre los impares de 1 a 41.
+$$\widehat y_i=w_0+\boldsymbol{w}^T\boldsymbol{x}_i,$$
 
-**Árbol de regresión** [@breiman1984]. Divide el espacio de predictores en regiones mediante preguntas sucesivas del tipo «¿superficie $<c$?» y predice en cada región (hoja) la media de sus viviendas. En cada paso elige la variable y el corte que más reducen la suma de cuadrados dentro de las dos regiones resultantes. Capta no linealidades e interacciones sin especificarlas, pero es inestable: un pequeño cambio en los datos puede cambiar las primeras divisiones y, con ellas, todo el árbol. Su tamaño se controla con el parámetro de complejidad `cp`: solo se acepta una división si reduce el error relativo al menos en `cp`. Lo elegimos en una rejilla logarítmica de $10^{-4}$ a $10^{-1}$.
+y se entrena minimizando la suma de cuadrados de los residuos, i.e.,
 
-***Bagging*** [@breiman1996]. Ataca la inestabilidad del árbol promediando muchos: ajusta $B$ árboles sin podar, cada uno sobre una muestra *bootstrap* del entrenamiento, y predice con su media, $\hat y(\boldsymbol x)=\tfrac1B\sum_b \hat f^{*b}(\boldsymbol x)$. Promediar reduce la varianza sin aumentar el sesgo, a costa de perder la lectura directa del árbol. No requiere ajustar hiperparámetros: basta con que $B$ sea suficiente (usamos 100).
+$$\widehat{\boldsymbol w}
+=\arg\min_{w_0,\boldsymbol w}
+\underbrace{\sum_{i=1}^{n}(y_i-\widehat y_i)^2}_{RSS(\boldsymbol w)}.$$
 
-**Escala de la respuesta.** La exploración sugiere una relación curvada y con dispersión creciente. Por eso ajustamos cada modelo con dos especificaciones: (i) *nivel*, $y$ frente a $\boldsymbol x$; y (ii) *log-log*, $\log y$ frente a $\boldsymbol x$ con las tres superficies también en logaritmos, la forma habitual de los modelos hedónicos de precios [@rosen1974], en la que el coeficiente de una superficie es una elasticidad. En (ii) las predicciones se devuelven a dólares con la exponencial y las métricas se calculan siempre en la escala original, de modo que ambas especificaciones son comparables.
+**Elastic Net** [@zou2005].
+
+Es el mismo modelo lineal, pero donde se ha añadido conocimiento a priori de los coeficientes, desencadenando en una penalización ($L_1$ y $L_2$ combinadas) de la magnitud de los coeficientes. La función a minimizar es:
+$$\tfrac{1}{2N}\,\text{RSS}(\boldsymbol w)+\lambda\left[\alpha\lVert\boldsymbol w\rVert_1+\tfrac{1-\alpha}{2}\lVert\boldsymbol w\rVert_2^2\right]$$
+λ controla la intensidad de la penalización y $\alpha\in[0,1]$ el equilibrio entre las dos normas. Con $\alpha=0$ (Ridge) los coeficientes se encogen hacia cero, mientras que con $\alpha=1$ (Lasso) se realiza selección de predictores. Los valores intermedios de $\alpha$ combinan ambos efectos. Tanto $\lambda$ como $\alpha\in\{0;\,0,25;\,0,5;\,0,75;\,1\}$ son hiperparámetros que se escogen por validación cruzada.
+
+Introducir la penalización reduce la varianza a costa de aumentar el sesgo, y es muy útil y efectivo en escenarios con alta multicolinealidad entre predictores. Conviene tener en cuenta dos cosas:
+
+- No penalizar el término independiente.
+
+- Como depende de la escala de los predictores, estos se estandarizan.
+
+**kNN** [@altman1992].
+
+kNN es un modelo no paramétrico que no supone ni ajusta ninguna función explícita, sino que para predecir un punto $\boldsymbol{x}$ explora las $k$ viviendas de entrenamiento más cercanas (en norma euclídea), $N_k(\boldsymbol{x})$, y predice con su media, $\hat y(\boldsymbol x)=\tfrac1k\sum_{n\in N_k(\boldsymbol x)}y_n$. Es la versión estadística del método de «comparables» de los tasadores. El hiperparámetro $k\in\{1, 3, \ldots, 41\}$ regula la flexibilidad del modelo: con $k$ pequeño el modelo es muy flexible (poco sesgo, mucha varianza) y con $k$ grande, muy suave. Al ser un modelo basado en distancias, conviene estandarizar los predictores, y pierde sentido cuando hay muchos.
+
+**Árbol de regresión** [@breiman1984].
+
+Los árboles de regresión particionan el espacio de predictores recursivamente mediante los nodos internos hasta alcanzar los nodos hojas, donde se realiza la predicción como la media de las viviendas asociadas a dicho nodo. En cada paso elige la partición (dupla variable-valor) que más reduce la impureza del árbol, en este caso el MSE. Las ventajas principales de los árboles son su visualización natural, interpretabilidad y que no requieren estandarizar los predictores. Por otro lado, su principal inconveniente es la presencia de alta varianza e inestabilidad, por lo que su flexibilidad se controla mediante un parámetro de complejidad `cp` (rejilla logarítmica de $10^{-4}$ a $10^{-1}$) de forma que solo se acepta una división si reduce el error relativo al menos en `cp`.
+
+***Bagging*** [@breiman1996].
+
+El bagging (bootstrap aggregating) es una técnica de *ensamble learning* que mejora la estabilidad del árbol promediando $B$ árboles sin podar, cada uno entrenado sobre una muestra *bootstrap* (muestreo con reemplazamiento) del entrenamiento, y predice con su media, $\hat y(\boldsymbol x)=\tfrac1B\sum_b \hat f^{*b}(\boldsymbol x)$. Promediar reduce la varianza sin aumentar el sesgo, a costa de perder interpretabilidad.
+
+El número de árboles $B$ no se escoge por validación cruzada, pues añadir árboles no sobreajusta: la media tiende a un modelo fijo y, a partir de cierto número, solo aumenta el coste de cálculo. Por tanto, se fija $B=100$ y se comprueba que es suficiente mediante el error *out-of-bag* (OOB). Cada muestra *bootstrap* deja fuera, en promedio, un 37 % de las viviendas, luego cada vivienda puede predecirse con la media de los árboles que no la han visto. Si el error OOB se ha estabilizado antes de llegar a los 100 árboles, estos son suficientes.
+
+La exploración previamente realizada indica una relación curvada y asimétrica con dispersión creciente, por lo que se ajustará cada modelo de dos maneras:
+
+1.  *nivel*, $y$ frente a $\boldsymbol x$.
+
+2.  *log-log*, $\log y$ frente a $\boldsymbol x$ con las tres superficies también en logaritmos, la forma habitual de los modelos hedónicos de precios [@rosen1974]. Habrá que deshacer la transformación al interpretar la salida y medir el rendimiento, de forma que este sea comparable.
 
 ## Validación cruzada y métricas
 
-**Validación cruzada.** El error sobre los datos con los que se ajusta un modelo es optimista. La validación cruzada de $K=10$ pliegues (CV10) lo evita: parte el entrenamiento en 10 bloques, ajusta el modelo con 9 y mide el error en el restante, rotando el bloque. El error de CV es la media de los 10 errores y su error estándar es $\text{EE}=s/\sqrt{K}$, con $s$ su desviación típica. Elegimos cada hiperparámetro minimizando el error de CV y calculamos también la *regla de un error estándar* (1-SE): el modelo más sencillo cuyo error queda a menos de un EE del mínimo. El centrado y escalado de Elastic Net y kNN se estiman dentro de cada pliegue, nunca con las viviendas de validación. Comparar modelos con remuestreo y varias medidas de error, en lugar de con una única partición, sigue el planteamiento de @atance2020.
+**Validación cruzada.**
 
-**Métricas.** Con $e_n=y_n-\hat y_n$ consideramos tres medidas del error:
-$$\text{RMSE}=\sqrt{\tfrac1M\textstyle\sum_n e_n^2},\qquad \text{MAE}=\tfrac1M\textstyle\sum_n\lvert e_n\rvert,\qquad \text{MAPE}=\tfrac{100}{M}\textstyle\sum_n\lvert e_n\rvert/y_n .$$
-Usamos el **RMSE como criterio** para elegir hiperparámetros y modelo, por tres razones: penaliza más los errores grandes, que en una tasación son los que acaban en reclamación; es coherente con el criterio de ajuste de MCO y de los árboles, que minimizan sumas de cuadrados; y está en las unidades de la respuesta. Su inconveniente es que, con la cola derecha de la figura \ref{fig:eda}, lo dominan las casas caras. Por eso informamos también del **MAE**, el error típico en dólares, menos sensible a esas viviendas, y del **MAPE**, el error relativo, que es el que percibe el contribuyente —su impuesto es proporcional al valor— y la medida que usan @debon2026. Si las tres ordenan igual los modelos, la elección no depende de la métrica; si no, hay que explicarlo. No usamos $R^2$ para comparar porque, con el mismo conjunto de datos, ordena los modelos exactamente igual que el RMSE.
+El error de entrenamiento siempre es una estimación optimista del error de generalización. Para estimar este último error de forma honesta, creamos el esquema de validación cruzada con 10 *folds*, dividiendo el entrenamiento en 10 rondas y, en cada una, entrenar con 9 *folds* y validar con el restante. El rendimiento se mide con la media de los 10 errores resultantes y su error estándar es $\text{EE}=s/\sqrt{K}$, con $s$ su desviación típica. Elegimos cada hiperparámetro minimizando el error de CV y calculamos también la *regla de un error estándar* (1-SE): el modelo más sencillo cuyo error queda a menos de un EE del mínimo.
+
+Además, siguiendo el planteamiento de @atance2020, se comparan los modelos con remuestreo y varias medidas de error en lugar de una única partición.
+
+**Métricas.**
+
+Sobre un conjunto de evaluación de tamaño $M$, con $e_n=y_n-\hat y_n$, utilizaremos las siguientes métricas de error:
+
+$$\text{RMSE}=\sqrt{\tfrac1M\textstyle\sum_n e_n^2},\qquad \text{MAE}=\tfrac1M\textstyle\sum_n\lvert e_n\rvert,\qquad \text{MAPE}=\tfrac{100}{M}\textstyle\sum_n\lvert e_n\rvert/y_n$$
+
+Usamos el RMSE como criterio principal para elegir hiperparámetros y modelo, principalmente porque penaliza más los errores grandes (que son los casos que en una tasación acaban en reclamación) y porque es coherente con el criterio de optimización del MCO y árboles, MSE. Además, preserva las unidades de las respuestas, lo que favorece la interpretabilidad. Su principal inconveniente es su sensibilidad a los valores atípicos observados en la cola derecha de la figura \ref{fig:eda}. Por eso también analizamos el comportamiento de:
+
+- MAE, que es el error típico en dólares, menos sensible a esas viviendas.
+
+- MAPE, que es el error relativo, que es el que percibe el contribuyente, su impuesto es proporcional al valor. Es la medida que usan @debon2026.
+
+No usamos $R^2$ para comparar porque, con el mismo conjunto de datos, ordena los modelos exactamente igual que el RMSE.
 
 ```{r funciones-validacion, cache=FALSE}
 metricas_reg <- function(obs, pred) {e <- obs - pred     # siempre en la escala original (miles de USD)
@@ -165,13 +209,15 @@ resumen_cv <- function(modelo) {r <- modelo$resample[, c("RMSE", "MAE", "MAPE")]
   c(colMeans(r), EE = sd(r$RMSE) / sqrt(nrow(r)))}
 ```
 
-## *Bootstrap*
+## *Bootstrap* 
 
-El *bootstrap* [@efron1993] aproxima la variabilidad muestral de un estadístico sin fórmulas: se extraen $B$ muestras del mismo tamaño que la original, con reemplazamiento, y se recalcula el estadístico en cada una. La desviación típica de las $B$ réplicas estima su error estándar y sus cuantiles 2,5 % y 97,5 % dan un intervalo de confianza del 95 % (intervalo percentil). Lo usamos con $B=`r num(B_boot, 0)`$ y tres fines:
+El *bootstrap* [@efron1993] aproxima la variabilidad muestral de un estadístico mediante la repetición del cálculo del estadístico en base a $B$ ($=1000$ en nuestro caso) muestras del mismo tamaño que la original. La desviación típica de las $B$ réplicas estima su error estándar y sus cuantiles 2,5 % y 97,5 % son un intervalo de confianza del 95 % (intervalo percentil). En este trabajo se utilizan de tres formas:
 
 1.  *Incertidumbre del error de test.* Remuestreamos las viviendas de *test*, con los modelos fijos, y recalculamos sus métricas.
-2.  *Diferencias entre modelos.* Como todos los modelos se evalúan en las mismas remuestras, la diferencia de RMSE entre dos de ellos, réplica a réplica, da un intervalo pareado: si contiene el 0, la ventaja de uno cabe en el azar del *test*. Comparar modelos sobre las mismas réplicas es la idea de @debon2021.
-3.  *Incertidumbre de los coeficientes.* Remuestreamos viviendas del entrenamiento (*bootstrap* de pares), reajustamos el modelo lineal y comparamos el error estándar resultante con el de la fórmula de MCO, que supone varianza constante.
+
+2. *Diferencias entre modelos.* Al evaluar todos los modelos sobre las mismas remuestras, podemos calcular la diferencia de RMSE entre dos de ellos en cada réplica para obtener un intervalo de confianza pareado. Si el intervalo incluye el 0, no hay evidencia suficiente para descartar que la ventaja observada se deba al azar en la partición de test. Este enfoque pareado sigue la metodología de @debon2021.
+
+3.  *Incertidumbre de los coeficientes.* Remuestreamos viviendas del entrenamiento (*bootstrap* de pares), reajustamos el modelo lineal y comparamos el error estándar resultante con el de la fórmula de MCO.
 
 ```{r funciones-bootstrap, cache=FALSE}
 # Bootstrap en test: una remuestra por columna de idx, la misma para todos los modelos (comparación pareada)
@@ -182,13 +228,16 @@ ic95 <- function(x) quantile(x, c(0.025, 0.975), names = FALSE)                 
 boot_coef <- function(f, datos, B) t(replicate(B, coef(lm(f, data = datos[sample(nrow(datos), replace = TRUE), ]))))
 ```
 
-**Software.** Todo el análisis se ha hecho en R [@R-base] con `caret` [@kuhn2008] para el entrenamiento y la validación, `glmnet` [@friedman2010] para Elastic Net, `rpart` [@R-rpart] para los árboles e `ipred` [@R-ipred] para el *bagging*; los diagnósticos usan `lmtest` [@R-lmtest] y `car` [@R-car]. La memoria se genera con `rmarkdown` [@R-rmarkdown] y `knitr` [@R-knitr] a partir de un único fichero, con semilla fija.
+
+
+
+El *software* y librerías utilizadas para el estudio de los datos, modelos y metodología es R [@R-base] con `caret` [@kuhn2008]. Concretamente, se ha utilizado `glmnet` [@friedman2010] para Elastic Net, `rpart` [@R-rpart] para los árboles, `ipred` [@R-ipred] para el *bagging* y `lmtest` [@R-lmtest] y `car` [@R-car] para los diagnósticos. Por otro lado, la memoria se genera con `rmarkdown` [@R-rmarkdown], `knitr` [@R-knitr] y LateX.
 
 # Resultados
 
 ## Ajuste y selección de hiperparámetros
 
-La función `ajustar()` entrena los cinco modelos para una fórmula dada, con los mismos pliegues; se aplica a las dos especificaciones.
+Se define un método `ajustar()` que entrena los cinco modelos con el mismo esquema de validación y sobre las dos versiones (normal y logarítmica).
 
 ```{r especificaciones, cache=FALSE}
 f_loglog <- log(TOTAL.VALUE) ~ . - LOT.SQFT - GROSS.AREA - LIVING.AREA +
@@ -232,27 +281,46 @@ hojas   <- function(arbol) sum(arbol$frame$var == "<leaf>")
 mej     <- function(a, b) 100 * (1 - a / b)                           # mejora porcentual de a respecto a b
 ```
 
+Por otro lado, el *bagging* no tiene hiperparámetros que escoger por validación cruzada. En su lugar, se comprueba que los 100 árboles son suficientes calculando el error OOB a medida que se añaden árboles.
+
+```{r bagging-oob, cache=FALSE}
+f_bag <- especificaciones[[mejor_esp[["Bagging"]]]]; inv_bag <- inversa(f_bag)   # mejor versión del bagging
+set.seed(semilla); bag <- ipred::bagging(f_bag, data = train, nbagg = 100, control = control_bag)
+suma <- cuenta <- numeric(N)
+oob_bag <- sapply(bag$mtrees, function(a) {             # error OOB con 1, 2, ..., 100 árboles
+  fuera <- setdiff(seq_len(N), a$bindx)                 # viviendas que no están en la muestra bootstrap del árbol
+  suma[fuera] <<- suma[fuera] + predict(a$btree, train[fuera, ]); cuenta[fuera] <<- cuenta[fuera] + 1
+  ok <- cuenta > 0; sqrt(mean((y[ok] - inv_bag(suma[ok] / cuenta[ok]))^2))})
+```
+
 \oculto{figura 2}
 
-```{r fig-hiper, echo=FALSE, fig.pos="t", fig.height=2.6, cache=FALSE, fig.cap="Selección de hiperparámetros por CV10 (media $\\pm$ un error estándar de los 10 pliegues), en la mejor especificación de cada modelo. Azul: mínimo; verde: regla 1-SE. (a) Elastic Net, una curva por $\\alpha$; la línea horizontal es el RMSE de MCO. (b) kNN. (c) Árbol."}
-par(mfrow = c(1, 3), mar = c(3.6, 3.6, 1.6, 0.6), mgp = c(2.2, 0.7, 0), cex = 0.62, family = "sans")
+```{r fig-hiper, echo=FALSE, fig.pos="t", fig.height=2.3, cache=FALSE, fig.cap="Selección de hiperparámetros por CV10 (media $\\pm$ un error estándar de los 10 pliegues), en la mejor especificación de cada modelo. Azul: mínimo; verde: regla 1-SE. (a) Elastic Net, una curva por $\\alpha$ (0: Ridge; 1: Lasso); la línea horizontal es el RMSE de MCO. (b) kNN. (c) Árbol. (d) \\textit{Bagging}: error OOB según el número de árboles; la línea horizontal es su RMSE de CV10."}
+par(mfrow = c(1, 4), mar = c(3.6, 3.6, 1.6, 0.6), mgp = c(2.2, 0.7, 0), cex = 0.62, family = "sans")
 r <- en$results; alfas <- c(0, 0.5, 1); cols <- c(col_opt, "grey45", col_malo)
 plot(log10(r$lambda), r$RMSE, type = "n", main = "(a) Elastic Net", xlab = expression(log[10](lambda)),
      ylab = "RMSE de CV (miles de USD)", ylim = c(min(r$RMSE) - 1, min(r$RMSE) + 14))
 for (j in seq_along(alfas)) {rj <- r[r$alpha == alfas[j], ]; rj <- rj[order(rj$lambda), ]
   lines(log10(rj$lambda), rj$RMSE, col = cols[j], lwd = 1.6, lty = j)}
 abline(h = cv_camp["MCO", "RMSE"], lty = 3)
-legend("bottomright", inset = c(0, 0.1), legend = c(expression(alpha == 0 ~ "(Ridge)"), expression(alpha == 0.5), expression(alpha == 1 ~ "(Lasso)")),
-       col = cols, lty = 1:3, lwd = 1.6, bty = "n", cex = 0.9)
+legend("bottomright", inset = c(0, 0.1), legend = c(expression(alpha == 0), expression(alpha == 0.5), expression(alpha == 1)),
+       col = cols, lty = 1:3, lwd = 1.6, bty = "n", cex = 0.8)
 k_1se  <- curva_cv(knn, "k", "k (vecinos)", main = "(b) kNN")[["regla_1SE"]]
 cp_1se <- curva_cv(arb, "cp", expression(log[10](cp)), log_x = TRUE, main = "(c) Árbol")[["regla_1SE"]]
+plot(seq_along(oob_bag), oob_bag, type = "l", lwd = 1.6, col = col_opt, main = "(d) Bagging", xlab = "Número de árboles",
+     ylab = "RMSE OOB (miles de USD)")
+abline(h = cv_camp["Bagging", "RMSE"], lty = 3)
 ```
 
-La figura \ref{fig:fig-hiper} muestra las curvas de validación. Tres lecturas:
+La figura \ref{fig:fig-hiper} muestra las curvas de error de validación. Podemos concluir lo siguiente:
 
-- **Elastic Net no encuentra nada que regularizar.** El error es mínimo cuando $\lambda\to 0$ y crece en cuanto la penalización actúa; la CV elige $\alpha=`r num(en[["bestTune"]][["alpha"]], 2)`$ con el menor $\lambda$ de la rejilla, es decir, prácticamente MCO. El perfil en $\alpha$ es plano (RMSE entre `r num(min(en_alfa), 2)` y `r num(max(en_alfa), 2)`): con $N/D$ tan alto la varianza de los coeficientes ya es pequeña y encogerlos solo añade sesgo.
-- **kNN prefiere vecindarios pequeños.** El mínimo está en $k=`r knn[["bestTune"]][["k"]]`$ (1-SE: $k=`r k_1se`$); con $k=1$ el modelo memoriza y con $k$ grande promedia casas que ya no se parecen.
-- **El árbol necesita ser grande.** El mínimo se alcanza con $\texttt{cp}=`r num(arb[["bestTune"]][["cp"]], 5)`$, un árbol de `r hojas(arb$finalModel)` hojas (1-SE: `r hojas(rpart::prune(arb$finalModel, cp = cp_1se))` hojas). Un árbol así ya no es interpretable: pierde su principal ventaja sin ganar precisión.
+- Regularizar mediante *Elastic Net* no es efectivo, pues el error es mínimo cuando $\lambda\to 0$ y crece drásticamente cuando aparece la penalización, luego se escoge el menor $\lambda$ de la rejilla, i.e., prácticamente MCO. Por otro lado, se escoge $\alpha = 0$, aunque no hay diferencias significativas al variar su valor.
+
+- El hiperparámetro escogido por kNN es $k=11$ (y $k=19$ aplicando la regla 1-SE), es donde la optimización ha encontrado el equilibrio en el compromiso sesgo-varianza.
+
+- Para que el árbol sea competente en rendimiento, ha de ser grande y, por tanto, perder interpretabilidad. Esto es así porque el mínimo se alcanza con un hiperparámetro de control de complejidad muy bajo, $\texttt{cp}=`r num(arb[["bestTune"]][["cp"]], 5)`$, dando un árbol de `r hojas(arb$finalModel)` hojas (1-SE: `r hojas(rpart::prune(arb$finalModel, cp = cp_1se))` hojas).
+
+- En el *bagging*, el error OOB cae rápidamente con los primeros árboles (de `r num(oob_bag[1], 1)` con un árbol a `r num(oob_bag[10], 1)` con 10) y a partir de unos 40 árboles apenas cambia, pues pasa de `r num(oob_bag[40], 1)` con 40 a `r num(oob_bag[100], 1)` con 100. Luego 100 árboles son suficientes y añadir más solo aumentaría el coste de cálculo. Además, el error OOB final es similar al de validación cruzada (`r num(cv_camp["Bagging", "RMSE"], 1)`), es decir, ambas estimaciones son coherentes.
 
 ## Comparación por validación cruzada
 
@@ -273,17 +341,17 @@ tabla(tab, paste0("Resultados de la CV10. RMSE medio (miles de USD) en cada espe
 r_cv <- cv_camp[, "RMSE"]; ee_cv <- cv_camp[, "EE"]
 ```
 
-La tabla \ref{tab:cv} recoge la comparación. Todos los modelos reducen a menos de la mitad el error de predecir siempre la media. Destacamos cuatro resultados.
+La tabla \ref{tab:cv} recoge el error de validación cruzada de los cinco modelos en las dos versiones. Todos reducen a menos de la mitad el error de predecir siempre la media. Podemos concluir lo siguiente:
 
-**La forma funcional importa en el modelo lineal y no en los árboles.** Con el valor y las superficies en logaritmos, MCO baja de `r num(rmse_esp["MCO", "nivel"], 2)` a `r num(rmse_esp["MCO", "loglog"], 2)`, con un error estándar que pasa de `r num(resumen_cv(modelos$nivel$MCO)[["EE"]], 2)` a `r num(resumen_cv(modelos$loglog$MCO)[["EE"]], 2)`: el modelo de elasticidades describe mejor estos datos y lo hace de forma más regular entre pliegues. El árbol y el *bagging*, en cambio, no mejoran. Sus divisiones no dependen de transformaciones monótonas de los predictores, y al ajustar $\log y$ minimizan errores relativos, lo que les cuesta algo de RMSE en dólares.
+- La transformación logarítmica mejora el modelo lineal, pues el RMSE de MCO baja de `r num(rmse_esp["MCO", "nivel"], 2)` a `r num(rmse_esp["MCO", "loglog"], 2)` y su error estándar de `r num(resumen_cv(modelos$nivel$MCO)[["EE"]], 2)` a `r num(resumen_cv(modelos$loglog$MCO)[["EE"]], 2)`. En cambio, no mejora ni al árbol ni al *bagging*. Esto se debe a que sus particiones no cambian al aplicar una transformación monótona a los predictores y a que, al ajustar $\log y$, minimizan el error relativo en lugar del error en dólares.
 
-**La flexibilidad no paramétrica no compensa.** kNN y el árbol tienen un RMSE un `r num(100 * (r_cv[["kNN"]] / r_cv[["MCO"]] - 1), 0)` % y un `r num(100 * (r_cv[["Arbol"]] / r_cv[["MCO"]] - 1), 0)` % mayor que el de MCO. La relación entre valor y características es lo bastante regular para que un modelo paramétrico con trece coeficientes la capte mejor que los promedios locales.
+- Los modelos no paramétricos no mejoran al modelo lineal. El RMSE de kNN es un `r num(100 * (r_cv[["kNN"]] / r_cv[["MCO"]] - 1), 0)` % mayor que el de MCO y el del árbol un `r num(100 * (r_cv[["Arbol"]] / r_cv[["MCO"]] - 1), 0)` % mayor, luego la relación entre el valor y los predictores es suficientemente regular como para que un modelo lineal con 13 coeficientes la capture mejor.
 
-***Bagging* empata con el modelo lineal.** Promediar 100 árboles rebaja el error del árbol único en un `r num(mej(r_cv[["Bagging"]], r_cv[["Arbol"]]), 0)` %, la reducción de varianza que predice la teoría, pero solo lo deja a la altura de MCO log-log: la diferencia entre ambos (`r num(abs(r_cv[["Bagging"]] - r_cv[["MCO"]]), 2)`) es menor que el error estándar del *bagging* (`r num(ee_cv[["Bagging"]], 2)`).
+- El *bagging* reduce el error del árbol en un `r num(mej(r_cv[["Bagging"]], r_cv[["Arbol"]]), 0)` %, como cabe esperar al reducir la varianza, pero no supera a MCO log-log. La diferencia entre ambos (`r num(abs(r_cv[["Bagging"]] - r_cv[["MCO"]]), 2)`) es menor que el error estándar del *bagging* (`r num(ee_cv[["Bagging"]], 2)`), por lo que no puede decirse que uno sea mejor que el otro.
 
-**Las tres métricas cuentan la misma historia, con un matiz.** RMSE, MAE y MAPE ordenan igual a kNN y al árbol, siempre por detrás. Entre MCO y *bagging* el orden depende de la métrica: MCO gana en RMSE y el *bagging*, por muy poco, en MAE (`r num(cv_camp["Bagging", "MAE"], 2)` frente a `r num(cv_camp["MCO", "MAE"], 2)`) y en MAPE. El *bagging* acierta algo más en la casa típica y MCO comete menos errores grandes; ninguna de las diferencias supera el ruido entre pliegues, lo que refuerza el empate.
+- Las tres métricas ordenan los modelos de la misma forma, salvo en el caso de MCO y *bagging*: MCO es mejor en RMSE y el *bagging* en MAE (`r num(cv_camp["Bagging", "MAE"], 2)` frente a `r num(cv_camp["MCO", "MAE"], 2)`) y en MAPE. Es decir, el *bagging* se equivoca algo menos en las viviendas habituales y MCO comete menos errores grandes. En cualquier caso, las diferencias son muy pequeñas.
 
-**Modelo elegido.** Por el criterio fijado —menor RMSE de CV— y, ante el empate, por sencillez, **elegimos MCO log-log**: es el de menor error, el más estable entre pliegues y el único de los dos candidatos que se puede leer.
+Por tanto, siguiendo el criterio fijado (menor RMSE de validación cruzada), el modelo escogido es MCO log-log. Además de tener el menor error, es el más estable entre *folds* y, frente al *bagging*, es interpretable.
 
 ## Evaluación final en test e incertidumbre
 
@@ -422,21 +490,20 @@ La figura \ref{fig:fig-pdp} muestra de dónde sale la mejora. El modelo lineal s
 
 # Conclusiones
 
-1. **El valor de tasación de una vivienda de West Roxbury se predice con un error relativo medio del `r num(m_test["MCO", "MAPE"], 1)` %** (RMSE de `r num(m_test["MCO", "RMSE"], 1)` mil dólares en *test*) con una regresión lineal del logaritmo del valor sobre doce características físicas, con las superficies en logaritmos.
-2. **La especificación importa más que el algoritmo.** Elastic Net no mejora a MCO porque no hay varianza que reducir; kNN y el árbol son peores, y el *bootstrap* confirma que la diferencia es real; el *bagging* solo empata. Entre dos modelos empatados elegimos el que se puede leer.
-3. **La conclusión no depende de la métrica.** RMSE, MAE y MAPE coinciden en todo salvo en el orden entre MCO y *bagging*, que el intervalo *bootstrap* pareado declara indistinguibles.
-4. **Recomendaciones de uso.** Para explicar una tasación, usar MCO log-log y sus elasticidades, con los intervalos *bootstrap* de los coeficientes y no los de la fórmula. Si solo importa acertar, corregirlo con un *bagging* de sus residuos baja el RMSE a `r num(m_h[["RMSE"]], 1)` mil dólares. Antes de un uso fiscal real habría que añadir la ubicación y validar contra precios de venta.
+1.  **El valor de tasación de una vivienda de West Roxbury se predice con un error relativo medio del `r num(m_test["MCO", "MAPE"], 1)` %** (RMSE de `r num(m_test["MCO", "RMSE"], 1)` mil dólares en *test*) con una regresión lineal del logaritmo del valor sobre doce características físicas, con las superficies en logaritmos.
+2.  **La especificación importa más que el algoritmo.** Elastic Net no mejora a MCO porque no hay varianza que reducir; kNN y el árbol son peores, y el *bootstrap* confirma que la diferencia es real; el *bagging* solo empata. Entre dos modelos empatados elegimos el que se puede leer.
+3.  **La conclusión no depende de la métrica.** RMSE, MAE y MAPE coinciden en todo salvo en el orden entre MCO y *bagging*, que el intervalo *bootstrap* pareado declara indistinguibles.
+4.  **Recomendaciones de uso.** Para explicar una tasación, usar MCO log-log y sus elasticidades, con los intervalos *bootstrap* de los coeficientes y no los de la fórmula. Si solo importa acertar, corregirlo con un *bagging* de sus residuos baja el RMSE a `r num(m_h[["RMSE"]], 1)` mil dólares. Antes de un uso fiscal real habría que añadir la ubicación y validar contra precios de venta.
 
-\printbibliography[title=Referencias]
-\renewcommand{\printbibliography}[1][]{}
+\printbibliography[title=Referencias]\renewcommand{\printbibliography}[1][]{}
 
 \newpage
 
-# Anexos {-}
+# Anexos {.unnumbered}
 
 \small
 
-## A. Diagnóstico del modelo lineal {-}
+## A. Diagnóstico del modelo lineal {.unnumbered}
 
 ```{r anexo-diagnostico, echo=FALSE, fig.height=2.6, cache=FALSE, fig.cap="Residuos de MCO frente a valores ajustados en el entrenamiento, en niveles (a) y en la especificación log-log (b), con suavizado \\textit{lowess}. (c) Cuantiles de los residuos log-log frente a los de la normal."}
 m_niv <- lm(TOTAL.VALUE ~ ., train)
@@ -451,7 +518,7 @@ qqnorm(rstandard(mco), pch = 16, cex = 0.3, col = "#00000050", main = "(c) Q-Q l
 
 En niveles (a) los residuos se curvan —el modelo infravalora las casas más baratas y las más caras— y se abren en abanico. En log-log (b) la curvatura desaparece y la dispersión es mucho más uniforme, aunque el contraste de Breusch–Pagan sigue rechazando la homocedasticidad ($p<0{,}001$). Las colas (c) son más pesadas que las de la normal. Ninguno de los dos incumplimientos afecta a la predicción, pero sí a la inferencia clásica, y por eso los intervalos de los coeficientes de la tabla \ref{tab:coef} son *bootstrap*.
 
-## B. Código oculto en el cuerpo {-}
+## B. Código oculto en el cuerpo {.unnumbered}
 
 Código de apoyo (`R/funciones.R`): formato de números y tablas, colores y curva de validación.
 
