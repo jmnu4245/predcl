@@ -1,0 +1,30 @@
+# Archivos auxiliares de LaTeX / latexmk / biber
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.idx
+*.ilg
+*.ind
+*.lof
+*.log
+*.lot
+*.nav
+*.out
+*.run.xml
+*.snm
+*.synctex.gz
+*.toc
+*.vrb
+*.xdv
+missfont.log
+_minted*/
+build/
+
+# Archivos temporales del editor / SO
+*~
+*.swp
+.DS_Store
+Thumbs.db
