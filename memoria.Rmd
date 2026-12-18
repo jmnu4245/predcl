@@ -1,0 +1,470 @@
+---
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: true
+    citation_package: biblatex
+    includes:
+      in_header: preambulo.tex
+bibliography: [referencias.bib, paquetes.bib]
+biblatexoptions: [style=apa, backend=biber]
+lang: es
+fontsize: 12pt
+geometry: "a4paper, top=2.3cm, bottom=2.2cm, left=2.3cm, right=2.3cm"
+---
+
+```{r configuracion, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.align = "center", fig.pos = "H",
+                      dev = "cairo_pdf", fig.width = 6.4, out.width = "100%", cache = TRUE, cache.path = "cache/",
+                      tidy = FALSE, comment = "#>")
+options(width = 110, scipen = 6)
+```
+
+\begin{center}
+{\LARGE\bfseries ¿Cuánto vale una casa en West Roxbury?\par}
+\vspace{0.35em}
+{\large\bfseries Tasación automática con modelos lineales, vecinos próximos y árboles agregados\par}
+\vspace{0.9em}
+{\normalsize Juan Manuel Flores De La Cruz · Álvaro Furió Agustí · Adrián Iranzo Almenara · Marta Santiago Martínez\par}
+\vspace{0.3em}
+{\small Doble Grado en Matemáticas e Ingeniería Informática (equipo 3) · Universitat Politècnica de València\par}
+\end{center}
+\vspace{0.2em}
+\hrule
+\vspace{0.6em}
+
+**Resumen.** Los municipios estadounidenses tasan cada año miles de viviendas con modelos estadísticos, y de esa cifra depende el impuesto de cada propietario. Con 5801 viviendas unifamiliares de West Roxbury (Boston) comparamos cinco modelos para predecir el valor de tasación a partir de doce características físicas —regresión lineal (MCO), Elastic Net, kNN, un árbol de regresión y *bagging*—, con validación cruzada de 10 pliegues, un conjunto de *test* reservado y *bootstrap* para medir la incertidumbre. El resultado va contra la intuición de que el modelo más flexible gana: la regularización no aporta nada, kNN y el árbol quedan claramente por detrás y el *bagging* solo empata con una regresión lineal bien especificada, con el valor y las superficies en logaritmos. Ese modelo, que se lee como una tabla de elasticidades, predice con un RMSE de 42,4 mil dólares en *test* (error relativo medio del 8,1 %). ¿Se puede mejorar sin perder esa lectura? Sí: corregirlo con un *bagging* de sus residuos, idea tomada de @debon2026, baja el error a 39,9 mil dólares, y el *bootstrap* confirma que la mejora no es fruto del azar.
+
+**Palabras clave:** tasación masiva, regresión, Elastic Net, kNN, *bagging*, validación cruzada, *bootstrap*.
+
+\vspace{0.3em}
+\hrule
+
+# Introducción
+
+En Estados Unidos el impuesto sobre bienes inmuebles se calcula a partir del valor que la administración local asigna a cada vivienda. Como no es viable visitar todas las casas cada año, los municipios recurren a la *tasación masiva*: un modelo estadístico que estima el valor de cada inmueble a partir de sus características registradas. Un error del modelo no es neutro: si sobrevalora una casa, su propietario paga de más; si la infravalora, pagan de más sus vecinos.
+
+Este trabajo construye y compara modelos para predecir el valor de tasación de las viviendas unifamiliares de West Roxbury, un barrio residencial del suroeste de Boston. La pregunta predictiva es: *dadas las características físicas de una vivienda, ¿qué valor de tasación le corresponde?* La unidad de análisis es la vivienda y la respuesta, cuantitativa, es su valor total en miles de dólares. Las predicciones servirían a un tasador para valorar altas nuevas y para detectar tasaciones anómalas que merezcan revisión.
+
+Aplicamos los cinco modelos asignados a nuestro equipo: regresión lineal por mínimos cuadrados ordinarios (MCO) como referencia, Elastic Net, $k$ vecinos más próximos (kNN), un árbol de regresión y *bagging*. Los comparamos con validación cruzada de 10 pliegues y usamos el *bootstrap* para decidir si las diferencias entre ellos son reales. Además de lo pedido, estudiamos si conviene modelar el valor en logaritmos y, como mejora puntual, probamos a combinar el modelo lineal con un *bagging* de sus residuos, siguiendo la propuesta de @debon2026.
+
+La sección 2 describe los datos; la 3, la metodología; la 4 presenta los resultados; la 5 los discute y la 6 recoge las conclusiones. El código se muestra intercalado, en el punto en que se ejecuta. Solo se oculta el que dibuja las figuras y da formato a las tablas, que no interviene en el análisis: cada omisión está señalada en su sitio y ese código se recoge en el anexo B.
+
+# Datos
+
+## Descripción y preparación
+
+```{r entorno, cache=FALSE}
+library(caret)                                  # entrenamiento y validación cruzada
+source("R/funciones.R", encoding = "UTF-8")     # código de apoyo: formato de números, tablas y gráficos (anexo B)
+semilla <- 2026; B_boot <- 1000                 # semilla única del trabajo y número de réplicas bootstrap
+knitr::write_bib(c("base", "caret", "glmnet", "rpart", "ipred", "lmtest", "car", "knitr", "rmarkdown"), "paquetes.bib")
+```
+
+```{r datos, cache=FALSE}
+west <- read.csv("datos/WestRoxbury.csv", check.names = TRUE)       # nombres con puntos: TOTAL.VALUE, LOT.SQFT…
+n_bruto <- nrow(west); cor_tax <- cor(west$TOTAL.VALUE, west$TAX); tipo_tax <- range(west$TAX / west$TOTAL.VALUE)
+west$REMODEL <- factor(west$REMODEL, levels = c("None", "Old", "Recent"))
+west <- subset(west, YR.BUILT > 0, select = -TAX)   # año de construcción 0: imposible; TAX: fuga de información
+
+set.seed(semilla)                                   # partición 70/30 estratificada por cuantiles de la respuesta
+en_train <- createDataPartition(west$TOTAL.VALUE, p = 0.70, list = FALSE)
+train <- west[en_train, ]; test <- west[-en_train, ]
+set.seed(semilla)                                   # 10 pliegues, los mismos para todos los modelos
+folds <- createFolds(train$TOTAL.VALUE, k = 10, returnTrain = TRUE)
+N <- nrow(train); M <- nrow(test); y <- train$TOTAL.VALUE
+```
+
+El conjunto de datos procede de la oficina de tasación de Boston y lo distribuyen @shmueli2018. Contiene `r n_bruto` viviendas unifamiliares y 14 variables: el valor de tasación, el impuesto anual y doce características físicas (tabla \ref{tab:variables}). No hay valores ausentes. Tomamos dos decisiones de limpieza, ambas antes de partir los datos porque no dependen de ningún parámetro estimado:
+
+- **Excluimos `TAX`.** El impuesto se calcula a partir de la respuesta: su correlación con ella es `r num(cor_tax, 4)` y el cociente entre ambos es constante (`r num(tipo_tax[1], 2)` dólares por cada mil de valor). Usarlo sería una fuga de información: el modelo «acertaría» con un dato que solo existe cuando la casa ya está tasada.
+- **Eliminamos una vivienda** con año de construcción 0, un error de registro.
+
+\oculto{formato de la tabla 1}
+
+```{r tabla-variables, echo=FALSE, cache=FALSE}
+desc <- c(TOTAL.VALUE = "Valor de tasación (miles de USD). \\textbf{Respuesta}", LOT.SQFT = "Superficie de la parcela (pies$^2$)",
+          YR.BUILT = "Año de construcción", GROSS.AREA = "Superficie construida total (pies$^2$)",
+          LIVING.AREA = "Superficie habitable (pies$^2$)", FLOORS = "Número de plantas", ROOMS = "Habitaciones",
+          BEDROOMS = "Dormitorios", FULL.BATH = "Baños completos", HALF.BATH = "Aseos", KITCHEN = "Cocinas",
+          FIREPLACE = "Chimeneas")
+res <- t(sapply(names(desc), function(v) {x <- train[[v]]; d <- if (v %in% c("TOTAL.VALUE", "FLOORS")) 1 else 0
+  c(num(median(x), d), paste0(num(min(x), d), " – ", num(max(x), d)), if (v == "TOTAL.VALUE") "—" else num(cor(x, y), 2))}))
+pr <- prop.table(table(train$REMODEL))
+tab <- rbind(cbind(paste0("\\texttt{", names(desc), "}"), desc, res),
+             c("\\texttt{REMODEL}", paste0("Reforma: ninguna (", pct(pr[["None"]], 0), "), antigua (", pct(pr[["Old"]], 0),
+                                           ") o reciente (", pct(pr[["Recent"]], 0), ")"), "—", "—", "—"))
+tabla(tab, "Variables del conjunto de datos y resumen en el conjunto de entrenamiento. $r$: correlación de Pearson con la respuesta.",
+      "variables", align = "llrrr", row.names = FALSE, col.names = c("Variable", "Descripción", "Mediana", "Mín. – máx.", "$r$"))
+```
+
+Reservamos el 30 % de las viviendas ($M=`r num(M, 0)`$) como conjunto de *test*, que no se toca hasta la evaluación final, y desarrollamos todo el trabajo —exploración incluida— con el 70 % restante ($N=`r num(N, 0)`$). Sobre el entrenamiento fijamos una sola vez los 10 pliegues de la validación cruzada: todos los modelos se evalúan en los mismos pliegues, lo que permite compararlos pliegue a pliegue. La única variable cualitativa, `REMODEL`, entra como dos indicadoras con «ninguna» de referencia, de modo que cada vivienda queda descrita por $D=13$ predictores.
+
+## Análisis exploratorio
+
+```{r datos-resumen, cache=FALSE}
+asim      <- c(nivel = e1071::skewness(y), log = e1071::skewness(log(y)))    # asimetría de la respuesta
+cor_areas <- cor(train$GROSS.AREA, train$LIVING.AREA)
+vif       <- car::vif(lm(TOTAL.VALUE ~ ., train))[, 1]                       # factores de inflación de la varianza
+```
+
+\oculto{figura 1}
+
+```{r eda, echo=FALSE, fig.height=2.55, fig.cap="Exploración del conjunto de entrenamiento. (a) Distribución del valor de tasación. (b) Valor frente a superficie habitable, con suavizado \\textit{lowess} (azul) y recta de MCO (rojo, discontinua). (c) Valor según la reforma."}
+par(mfrow = c(1, 3), mar = c(3.6, 3.6, 1.6, 0.6), mgp = c(2.2, 0.7, 0), cex = 0.62, family = "sans")
+hist(y, breaks = 40, col = "#9CCCEB", border = "white", main = "(a)", xlab = "Valor (miles de USD)", ylab = "Viviendas")
+plot(train$LIVING.AREA, y, pch = 16, cex = 0.35, col = "#00000030", main = "(b)", xlab = "Superficie habitable (pies²)",
+     ylab = "Valor (miles de USD)")
+abline(lm(y ~ train$LIVING.AREA), col = col_malo, lty = 2, lwd = 1.5)
+lines(lowess(train$LIVING.AREA, y, f = 0.3), col = col_opt, lwd = 2)
+boxplot(y ~ train$REMODEL, col = "#EAF4FB", main = "(c)", xlab = "Reforma", ylab = "Valor (miles de USD)",
+        names = c("Ninguna", "Antigua", "Reciente"), outcex = 0.4)
+```
+
+La figura \ref{fig:eda} resume lo esencial. El valor de tasación (a) tiene mediana `r num(median(y), 0)` mil dólares y una cola derecha larga (asimetría `r num(asim[["nivel"]], 2)`): unas pocas casas valen el triple que la típica. No son errores, sino viviendas grandes, y pesan mucho en cualquier medida cuadrática del error. En logaritmos la asimetría baja a `r num(asim[["log"]], 2)`, lo que motiva estudiar esa escala. El panel (b) muestra el predictor más informativo, la superficie habitable ($r=`r num(cor(train$LIVING.AREA, y), 2)`$): la relación es creciente pero se curva y se abre en abanico —la dispersión crece con el tamaño—, dos síntomas de que una recta con error de varianza constante no es la descripción ideal. El panel (c) indica que las casas reformadas recientemente valen más, aunque con mucho solapamiento.
+
+Entre predictores, las dos superficies construidas están muy correlacionadas ($r=`r num(cor_areas, 2)`$; factores de inflación de la varianza de `r num(vif[["GROSS.AREA"]], 1)` y `r num(vif[["LIVING.AREA"]], 1)`). Es una multicolinealidad moderada: justifica probar la regularización, pero con $N/D\approx `r num(N / 13, 0)`$ observaciones por coeficiente cabe esperar que el modelo lineal ya sea estable.
+
+# Metodología
+
+## Modelos
+
+Sea $y$ el valor de una vivienda, $\boldsymbol x$ sus $D$ predictores y $\hat y$ la predicción. Todo modelo se mueve entre dos fuentes de error: el *sesgo* (es demasiado rígido para la relación real) y la *varianza* (cambia mucho si cambian los datos de entrenamiento). Los cinco modelos ocupan posiciones distintas en ese compromiso.
+
+**MCO (referencia).** Supone una relación lineal, $\hat y=w_0+\boldsymbol w^\top\boldsymbol x$, y elige los coeficientes que minimizan la suma de cuadrados de los residuos, $\text{RSS}(\boldsymbol w)=\sum_n (y_n-\hat y_n)^2$. Tiene poca varianza y es el más interpretable —cada coeficiente es el efecto de una característica a igualdad de las demás—, pero tiene sesgo si la relación real no es lineal.
+
+**Elastic Net** [@zou2005]. Es el mismo modelo lineal, pero los coeficientes minimizan la suma de cuadrados más una penalización sobre su tamaño:
+$$\tfrac{1}{2N}\,\text{RSS}(\boldsymbol w)+\lambda\left[\alpha\lVert\boldsymbol w\rVert_1+\tfrac{1-\alpha}{2}\lVert\boldsymbol w\rVert_2^2\right].$$
+Con $\alpha=0$ (Ridge) los coeficientes se encogen hacia cero; con $\alpha=1$ (Lasso) algunos se anulan, lo que equivale a seleccionar variables; los valores intermedios combinan ambos efectos. $\lambda\ge 0$ fija la intensidad: con $\lambda=0$ se recupera MCO. La penalización introduce sesgo a cambio de reducir varianza, y compensa cuando hay muchos predictores o están muy correlacionados. Como depende de la escala de los predictores, estos se estandarizan. Elegimos $\alpha\in\{0;\,0,25;\,0,5;\,0,75;\,1\}$ y $\lambda$ por validación cruzada.
+
+**kNN** [@altman1992]. No supone ninguna forma funcional: predice con la media de las $k$ viviendas de entrenamiento más parecidas, $\hat y(\boldsymbol x)=\tfrac1k\sum_{n\in N_k(\boldsymbol x)}y_n$, donde $N_k(\boldsymbol x)$ son los $k$ vecinos más próximos en distancia euclídea. Es la versión estadística del método de «comparables» de los tasadores. Con $k$ pequeño el modelo es muy flexible (poco sesgo, mucha varianza) y con $k$ grande, muy suave. La distancia exige estandarizar los predictores, y pierde sentido cuando hay muchos. Elegimos $k$ entre los impares de 1 a 41.
+
+**Árbol de regresión** [@breiman1984]. Divide el espacio de predictores en regiones mediante preguntas sucesivas del tipo «¿superficie $<c$?» y predice en cada región (hoja) la media de sus viviendas. En cada paso elige la variable y el corte que más reducen la suma de cuadrados dentro de las dos regiones resultantes. Capta no linealidades e interacciones sin especificarlas, pero es inestable: un pequeño cambio en los datos puede cambiar las primeras divisiones y, con ellas, todo el árbol. Su tamaño se controla con el parámetro de complejidad `cp`: solo se acepta una división si reduce el error relativo al menos en `cp`. Lo elegimos en una rejilla logarítmica de $10^{-4}$ a $10^{-1}$.
+
+***Bagging*** [@breiman1996]. Ataca la inestabilidad del árbol promediando muchos: ajusta $B$ árboles sin podar, cada uno sobre una muestra *bootstrap* del entrenamiento, y predice con su media, $\hat y(\boldsymbol x)=\tfrac1B\sum_b \hat f^{*b}(\boldsymbol x)$. Promediar reduce la varianza sin aumentar el sesgo, a costa de perder la lectura directa del árbol. No requiere ajustar hiperparámetros: basta con que $B$ sea suficiente (usamos 100).
+
+**Escala de la respuesta.** La exploración sugiere una relación curvada y con dispersión creciente. Por eso ajustamos cada modelo con dos especificaciones: (i) *nivel*, $y$ frente a $\boldsymbol x$; y (ii) *log-log*, $\log y$ frente a $\boldsymbol x$ con las tres superficies también en logaritmos, la forma habitual de los modelos hedónicos de precios [@rosen1974], en la que el coeficiente de una superficie es una elasticidad. En (ii) las predicciones se devuelven a dólares con la exponencial y las métricas se calculan siempre en la escala original, de modo que ambas especificaciones son comparables.
+
+## Validación cruzada y métricas
+
+**Validación cruzada.** El error sobre los datos con los que se ajusta un modelo es optimista. La validación cruzada de $K=10$ pliegues (CV10) lo evita: parte el entrenamiento en 10 bloques, ajusta el modelo con 9 y mide el error en el restante, rotando el bloque. El error de CV es la media de los 10 errores y su error estándar es $\text{EE}=s/\sqrt{K}$, con $s$ su desviación típica. Elegimos cada hiperparámetro minimizando el error de CV y calculamos también la *regla de un error estándar* (1-SE): el modelo más sencillo cuyo error queda a menos de un EE del mínimo. El centrado y escalado de Elastic Net y kNN se estiman dentro de cada pliegue, nunca con las viviendas de validación. Comparar modelos con remuestreo y varias medidas de error, en lugar de con una única partición, sigue el planteamiento de @atance2020.
+
+**Métricas.** Con $e_n=y_n-\hat y_n$ consideramos tres medidas del error:
+$$\text{RMSE}=\sqrt{\tfrac1M\textstyle\sum_n e_n^2},\qquad \text{MAE}=\tfrac1M\textstyle\sum_n\lvert e_n\rvert,\qquad \text{MAPE}=\tfrac{100}{M}\textstyle\sum_n\lvert e_n\rvert/y_n .$$
+Usamos el **RMSE como criterio** para elegir hiperparámetros y modelo, por tres razones: penaliza más los errores grandes, que en una tasación son los que acaban en reclamación; es coherente con el criterio de ajuste de MCO y de los árboles, que minimizan sumas de cuadrados; y está en las unidades de la respuesta. Su inconveniente es que, con la cola derecha de la figura \ref{fig:eda}, lo dominan las casas caras. Por eso informamos también del **MAE**, el error típico en dólares, menos sensible a esas viviendas, y del **MAPE**, el error relativo, que es el que percibe el contribuyente —su impuesto es proporcional al valor— y la medida que usan @debon2026. Si las tres ordenan igual los modelos, la elección no depende de la métrica; si no, hay que explicarlo. No usamos $R^2$ para comparar porque, con el mismo conjunto de datos, ordena los modelos exactamente igual que el RMSE.
+
+```{r funciones-validacion, cache=FALSE}
+metricas_reg <- function(obs, pred) {e <- obs - pred     # siempre en la escala original (miles de USD)
+  c(RMSE = sqrt(mean(e^2)), MAE = mean(abs(e)), MAPE = 100 * mean(abs(e) / obs))}
+inversa  <- function(f) if (is.name(f[[2]])) identity else exp    # deshace el log si la fórmula es log(y) ~ …
+predecir <- function(modelo, datos) inversa(formula(modelo$terms))(predict(modelo, newdata = datos))
+# CV10 con los pliegues comunes; las métricas se miden en dólares aunque el modelo se ajuste en logaritmos
+crear_ctrl <- function(inv) trainControl(method = "cv", index = folds, summaryFunction =
+                function(data, lev = NULL, model = NULL) metricas_reg(inv(data$obs), inv(data$pred)))
+resumen_cv <- function(modelo) {r <- modelo$resample[, c("RMSE", "MAE", "MAPE")]   # media de los pliegues y EE del RMSE
+  c(colMeans(r), EE = sd(r$RMSE) / sqrt(nrow(r)))}
+```
+
+## *Bootstrap*
+
+El *bootstrap* [@efron1993] aproxima la variabilidad muestral de un estadístico sin fórmulas: se extraen $B$ muestras del mismo tamaño que la original, con reemplazamiento, y se recalcula el estadístico en cada una. La desviación típica de las $B$ réplicas estima su error estándar y sus cuantiles 2,5 % y 97,5 % dan un intervalo de confianza del 95 % (intervalo percentil). Lo usamos con $B=`r num(B_boot, 0)`$ y tres fines:
+
+1.  *Incertidumbre del error de test.* Remuestreamos las viviendas de *test*, con los modelos fijos, y recalculamos sus métricas.
+2.  *Diferencias entre modelos.* Como todos los modelos se evalúan en las mismas remuestras, la diferencia de RMSE entre dos de ellos, réplica a réplica, da un intervalo pareado: si contiene el 0, la ventaja de uno cabe en el azar del *test*. Comparar modelos sobre las mismas réplicas es la idea de @debon2021.
+3.  *Incertidumbre de los coeficientes.* Remuestreamos viviendas del entrenamiento (*bootstrap* de pares), reajustamos el modelo lineal y comparamos el error estándar resultante con el de la fórmula de MCO, que supone varianza constante.
+
+```{r funciones-bootstrap, cache=FALSE}
+# Bootstrap en test: una remuestra por columna de idx, la misma para todos los modelos (comparación pareada)
+boot_test <- function(obs, preds, B) {idx <- replicate(B, sample(length(obs), replace = TRUE))
+  lapply(preds, function(p) t(apply(idx, 2, function(i) metricas_reg(obs[i], p[i]))))}
+ic95 <- function(x) quantile(x, c(0.025, 0.975), names = FALSE)                      # intervalo percentil
+# Bootstrap de pares: se remuestrean viviendas (filas completas) y se reajusta MCO en cada remuestra
+boot_coef <- function(f, datos, B) t(replicate(B, coef(lm(f, data = datos[sample(nrow(datos), replace = TRUE), ]))))
+```
+
+**Software.** Todo el análisis se ha hecho en R [@R-base] con `caret` [@kuhn2008] para el entrenamiento y la validación, `glmnet` [@friedman2010] para Elastic Net, `rpart` [@R-rpart] para los árboles e `ipred` [@R-ipred] para el *bagging*; los diagnósticos usan `lmtest` [@R-lmtest] y `car` [@R-car]. La memoria se genera con `rmarkdown` [@R-rmarkdown] y `knitr` [@R-knitr] a partir de un único fichero, con semilla fija.
+
+# Resultados
+
+## Ajuste y selección de hiperparámetros
+
+La función `ajustar()` entrena los cinco modelos para una fórmula dada, con los mismos pliegues; se aplica a las dos especificaciones.
+
+```{r especificaciones, cache=FALSE}
+f_loglog <- log(TOTAL.VALUE) ~ . - LOT.SQFT - GROSS.AREA - LIVING.AREA +
+                               log(LOT.SQFT) + log(GROSS.AREA) + log(LIVING.AREA)
+especificaciones <- list(nivel = TOTAL.VALUE ~ ., loglog = f_loglog)
+rejilla_k   <- data.frame(k = seq(1, 41, by = 2))
+rejilla_cp  <- data.frame(cp = 10^seq(-4, -1, length.out = 16))
+control_bag <- rpart::rpart.control(cp = 0, minsplit = 10, minbucket = 5, xval = 0)   # árboles del bagging, sin podar
+```
+
+```{r modelos}
+ajustar <- function(f) {
+  ctrl <- crear_ctrl(inversa(f)); m <- list()
+  m$MCO <- train(f, data = train, method = "lm", trControl = ctrl)
+  # Elastic Net: rejilla de λ que une los caminos de regularización de Ridge y Lasso para estos datos
+  X <- scale(model.matrix(f, train)[, -1]); y_f <- model.response(model.frame(f, train))
+  camino  <- function(a) glmnet::glmnet(X, y_f, alpha = a, nlambda = 60, lambda.min.ratio = 1e-4)$lambda
+  lambdas <- sort(unique(c(camino(0), camino(1))), decreasing = TRUE)
+  m$ElasticNet <- train(f, data = train, method = "glmnet", trControl = ctrl, preProcess = c("center", "scale"),
+                        tuneGrid = expand.grid(alpha = seq(0, 1, by = 0.25), lambda = lambdas), lambda = lambdas)
+  set.seed(semilla); m$kNN <- train(f, data = train, method = "knn", trControl = ctrl,
+                                    preProcess = c("center", "scale"), tuneGrid = rejilla_k)
+  set.seed(semilla); m$Arbol <- train(f, data = train, method = "rpart", trControl = ctrl, tuneGrid = rejilla_cp)
+  set.seed(semilla); m$Bagging <- train(f, data = train, method = "treebag", trControl = ctrl, nbagg = 100,
+                                        control = control_bag)
+  m
+}
+modelos <- lapply(especificaciones, ajustar)
+rmse_media <- mean(sapply(folds, function(i) sqrt(mean((y[-i] - mean(y[i]))^2))))   # línea base: predecir la media
+```
+
+```{r resumen-cv, cache=FALSE}
+familias  <- c("MCO", "ElasticNet", "kNN", "Arbol", "Bagging")
+rmse_esp  <- sapply(modelos, function(m) sapply(m, function(x) resumen_cv(x)[["RMSE"]]))  # modelo × especificación
+mejor_esp <- setNames(colnames(rmse_esp)[apply(rmse_esp, 1, which.min)], familias)
+campeones <- lapply(setNames(familias, familias), function(fa) modelos[[mejor_esp[[fa]]]][[fa]])  # mejor versión de cada uno
+cv_camp   <- t(sapply(campeones, resumen_cv))
+en <- campeones$ElasticNet; knn <- campeones$kNN; arb <- campeones$Arbol
+en_alfa <- tapply(en$results$RMSE, en$results$alpha, min)             # mejor RMSE de CV para cada α
+hojas   <- function(arbol) sum(arbol$frame$var == "<leaf>")
+mej     <- function(a, b) 100 * (1 - a / b)                           # mejora porcentual de a respecto a b
+```
+
+\oculto{figura 2}
+
+```{r fig-hiper, echo=FALSE, fig.pos="t", fig.height=2.6, cache=FALSE, fig.cap="Selección de hiperparámetros por CV10 (media $\\pm$ un error estándar de los 10 pliegues), en la mejor especificación de cada modelo. Azul: mínimo; verde: regla 1-SE. (a) Elastic Net, una curva por $\\alpha$; la línea horizontal es el RMSE de MCO. (b) kNN. (c) Árbol."}
+par(mfrow = c(1, 3), mar = c(3.6, 3.6, 1.6, 0.6), mgp = c(2.2, 0.7, 0), cex = 0.62, family = "sans")
+r <- en$results; alfas <- c(0, 0.5, 1); cols <- c(col_opt, "grey45", col_malo)
+plot(log10(r$lambda), r$RMSE, type = "n", main = "(a) Elastic Net", xlab = expression(log[10](lambda)),
+     ylab = "RMSE de CV (miles de USD)", ylim = c(min(r$RMSE) - 1, min(r$RMSE) + 14))
+for (j in seq_along(alfas)) {rj <- r[r$alpha == alfas[j], ]; rj <- rj[order(rj$lambda), ]
+  lines(log10(rj$lambda), rj$RMSE, col = cols[j], lwd = 1.6, lty = j)}
+abline(h = cv_camp["MCO", "RMSE"], lty = 3)
+legend("bottomright", inset = c(0, 0.1), legend = c(expression(alpha == 0 ~ "(Ridge)"), expression(alpha == 0.5), expression(alpha == 1 ~ "(Lasso)")),
+       col = cols, lty = 1:3, lwd = 1.6, bty = "n", cex = 0.9)
+k_1se  <- curva_cv(knn, "k", "k (vecinos)", main = "(b) kNN")[["regla_1SE"]]
+cp_1se <- curva_cv(arb, "cp", expression(log[10](cp)), log_x = TRUE, main = "(c) Árbol")[["regla_1SE"]]
+```
+
+La figura \ref{fig:fig-hiper} muestra las curvas de validación. Tres lecturas:
+
+- **Elastic Net no encuentra nada que regularizar.** El error es mínimo cuando $\lambda\to 0$ y crece en cuanto la penalización actúa; la CV elige $\alpha=`r num(en[["bestTune"]][["alpha"]], 2)`$ con el menor $\lambda$ de la rejilla, es decir, prácticamente MCO. El perfil en $\alpha$ es plano (RMSE entre `r num(min(en_alfa), 2)` y `r num(max(en_alfa), 2)`): con $N/D$ tan alto la varianza de los coeficientes ya es pequeña y encogerlos solo añade sesgo.
+- **kNN prefiere vecindarios pequeños.** El mínimo está en $k=`r knn[["bestTune"]][["k"]]`$ (1-SE: $k=`r k_1se`$); con $k=1$ el modelo memoriza y con $k$ grande promedia casas que ya no se parecen.
+- **El árbol necesita ser grande.** El mínimo se alcanza con $\texttt{cp}=`r num(arb[["bestTune"]][["cp"]], 5)`$, un árbol de `r hojas(arb$finalModel)` hojas (1-SE: `r hojas(rpart::prune(arb$finalModel, cp = cp_1se))` hojas). Un árbol así ya no es interpretable: pierde su principal ventaja sin ganar precisión.
+
+## Comparación por validación cruzada
+
+\oculto{formato de la tabla 2}
+
+```{r tabla-cv, echo=FALSE, cache=FALSE}
+nombres <- c(MCO = "MCO", ElasticNet = "Elastic Net", kNN = "kNN", Arbol = "Árbol", Bagging = "\\textit{Bagging}")
+hiper <- c(MCO = "—", ElasticNet = paste0("$\\alpha=", num(en$bestTune$alpha, 2), "$, $\\lambda\\to0$"),
+           kNN = paste0("$k=", knn$bestTune$k, "$"), Arbol = paste0(hojas(arb$finalModel), " hojas"), Bagging = "100 árboles")
+t_esp <- t(apply(rmse_esp, 1, function(v) ifelse(v == min(v), paste0("\\textbf{", num(v, 2), "}"), num(v, 2))))
+tab <- cbind(nombres[familias], hiper[familias], t_esp, num(cv_camp[, "EE"], 2), num(cv_camp[, "MAE"], 2), num(cv_camp[, "MAPE"], 2))
+tabla(tab, paste0("Resultados de la CV10. RMSE medio (miles de USD) en cada especificación, con el mejor de cada modelo en negrita; ",
+                  "EE (error estándar del RMSE), MAE (miles de USD) y MAPE (\\%) corresponden a esa mejor especificación. ",
+                  "Predecir siempre la media da un RMSE de ", num(rmse_media, 1), "."),
+      "cv", align = "llrrrrr", row.names = FALSE,
+      col.names = c("Modelo", "Hiperparámetro", "Nivel", "Log-log", "EE", "MAE", "MAPE")) |>
+  sub(pattern = "\\toprule", replacement = "\\toprule\n & & \\multicolumn{2}{c}{RMSE de CV} & \\multicolumn{3}{c}{Mejor especificación} \\\\\n\\cmidrule(lr){3-4}\\cmidrule(lr){5-7}", fixed = TRUE)
+r_cv <- cv_camp[, "RMSE"]; ee_cv <- cv_camp[, "EE"]
+```
+
+La tabla \ref{tab:cv} recoge la comparación. Todos los modelos reducen a menos de la mitad el error de predecir siempre la media. Destacamos cuatro resultados.
+
+**La forma funcional importa en el modelo lineal y no en los árboles.** Con el valor y las superficies en logaritmos, MCO baja de `r num(rmse_esp["MCO", "nivel"], 2)` a `r num(rmse_esp["MCO", "loglog"], 2)`, con un error estándar que pasa de `r num(resumen_cv(modelos$nivel$MCO)[["EE"]], 2)` a `r num(resumen_cv(modelos$loglog$MCO)[["EE"]], 2)`: el modelo de elasticidades describe mejor estos datos y lo hace de forma más regular entre pliegues. El árbol y el *bagging*, en cambio, no mejoran. Sus divisiones no dependen de transformaciones monótonas de los predictores, y al ajustar $\log y$ minimizan errores relativos, lo que les cuesta algo de RMSE en dólares.
+
+**La flexibilidad no paramétrica no compensa.** kNN y el árbol tienen un RMSE un `r num(100 * (r_cv[["kNN"]] / r_cv[["MCO"]] - 1), 0)` % y un `r num(100 * (r_cv[["Arbol"]] / r_cv[["MCO"]] - 1), 0)` % mayor que el de MCO. La relación entre valor y características es lo bastante regular para que un modelo paramétrico con trece coeficientes la capte mejor que los promedios locales.
+
+***Bagging* empata con el modelo lineal.** Promediar 100 árboles rebaja el error del árbol único en un `r num(mej(r_cv[["Bagging"]], r_cv[["Arbol"]]), 0)` %, la reducción de varianza que predice la teoría, pero solo lo deja a la altura de MCO log-log: la diferencia entre ambos (`r num(abs(r_cv[["Bagging"]] - r_cv[["MCO"]]), 2)`) es menor que el error estándar del *bagging* (`r num(ee_cv[["Bagging"]], 2)`).
+
+**Las tres métricas cuentan la misma historia, con un matiz.** RMSE, MAE y MAPE ordenan igual a kNN y al árbol, siempre por detrás. Entre MCO y *bagging* el orden depende de la métrica: MCO gana en RMSE y el *bagging*, por muy poco, en MAE (`r num(cv_camp["Bagging", "MAE"], 2)` frente a `r num(cv_camp["MCO", "MAE"], 2)`) y en MAPE. El *bagging* acierta algo más en la casa típica y MCO comete menos errores grandes; ninguna de las diferencias supera el ruido entre pliegues, lo que refuerza el empate.
+
+**Modelo elegido.** Por el criterio fijado —menor RMSE de CV— y, ante el empate, por sencillez, **elegimos MCO log-log**: es el de menor error, el más estable entre pliegues y el único de los dos candidatos que se puede leer.
+
+## Evaluación final en test e incertidumbre
+
+```{r test, cache=FALSE}
+y_test <- test$TOTAL.VALUE
+pred_test <- lapply(campeones, predecir, datos = test)             # predicciones en dólares de los cinco modelos
+m_test  <- t(sapply(pred_test, function(p) metricas_reg(y_test, p)))
+m_train <- t(sapply(campeones, function(m) metricas_reg(y, predecir(m, train))))   # error aparente (entrenamiento)
+
+set.seed(semilla)
+rep_test <- boot_test(y_test, pred_test, B_boot)                   # bootstrap de las filas de test, modelos fijos
+ic_rmse  <- t(sapply(rep_test, function(r) ic95(r[, "RMSE"])))     # IC percentil del RMSE de cada modelo
+rivales  <- setdiff(familias, "MCO")                               # diferencia pareada de RMSE: rival − MCO
+ic_dif   <- t(sapply(rivales, function(m) c(m_test[m, "RMSE"] - m_test["MCO", "RMSE"],
+                                            ic95(rep_test[[m]][, "RMSE"] - rep_test$MCO[, "RMSE"]))))
+```
+
+\oculto{formato de la tabla 3}
+
+```{r tabla-test, echo=FALSE, cache=FALSE}
+d_txt <- c("—", paste0(num(ic_dif[, 1], 2), " [", num(ic_dif[, 2], 2), "; ", num(ic_dif[, 3], 2), "]"))
+tab <- cbind(nombres[familias], num(m_train[, "RMSE"], 1), num(cv_camp[, "RMSE"], 1), num(m_test[, "RMSE"], 1),
+             paste0("[", num(ic_rmse[, 1], 1), "; ", num(ic_rmse[, 2], 1), "]"), num(m_test[, "MAE"], 1), num(m_test[, "MAPE"], 2), d_txt)
+tabla(tab, paste0("Error de entrenamiento, de CV10 y de \\textit{test} (miles de USD; MAPE en \\%). IC: intervalo \\textit{bootstrap} percentil ",
+                  "del 95\\,\\% del RMSE de \\textit{test} ($B=", B_boot, "$). $\\Delta$: diferencia pareada de RMSE respecto a MCO, con su IC del 95\\,\\%."),
+      "test", align = "lrrrcrrc", row.names = FALSE,
+      col.names = c("Modelo", "Entr.", "CV10", "Test", "IC 95\\,\\%", "MAE", "MAPE", "$\\Delta$ RMSE [IC 95\\,\\%]")) |>
+  sub(pattern = "\\toprule", replacement = "\\toprule\n & \\multicolumn{3}{c}{RMSE} & \\multicolumn{3}{c}{Test} & \\\\\n\\cmidrule(lr){2-4}\\cmidrule(lr){5-7}", fixed = TRUE)
+```
+
+Con el modelo ya elegido usamos el *test* una única vez (tabla \ref{tab:test}). MCO log-log obtiene un RMSE de `r num(m_test["MCO", "RMSE"], 1)` mil dólares (IC del 95 %: `r num(ic_rmse["MCO", 1], 1)` a `r num(ic_rmse["MCO", 2], 1)`), un MAE de `r num(m_test["MCO", "MAE"], 1)` mil y un MAPE del `r num(m_test["MCO", "MAPE"], 1)` %: en una casa de valor mediano se equivoca, de media, en unos `r num(m_test["MCO", "MAPE"] / 100 * median(y_test), 0)` mil dólares. Su RMSE de CV (`r num(cv_camp["MCO", "RMSE"], 1)`) cae dentro del intervalo de *test*, así que la validación cruzada no fue optimista pese a haberse usado para elegir.
+
+El *bootstrap* permite ir más allá de ordenar los modelos por una cifra:
+
+- **MCO y *bagging* son indistinguibles.** La diferencia de RMSE entre ambos tiene un IC de `r num(ic_dif["Bagging", 2], 1)` a `r num(ic_dif["Bagging", 3], 1)`, que contiene el 0. Los intervalos individuales de la tabla se solapan casi por completo, pero solo el intervalo pareado, que descuenta que ambos modelos fallan en las mismas casas difíciles, permite afirmarlo. Lo mismo ocurre, trivialmente, con Elastic Net.
+- **kNN y el árbol son peores de verdad.** Sus intervalos pareados quedan enteros por encima de 0: pierden `r num(ic_dif["kNN", 1], 1)` y `r num(ic_dif["Arbol", 1], 1)` mil dólares de RMSE frente a MCO.
+- **El orden de la CV se mantiene en test**, lo que respalda la selección.
+
+La columna de entrenamiento mide el sobreajuste. En los modelos lineales el error de entrenamiento y el de CV coinciden: no sobreajustan. El árbol y, sobre todo, el *bagging* tienen errores de entrenamiento muy inferiores a los de validación (`r num(m_train["Bagging", "RMSE"], 1)` frente a `r num(cv_camp["Bagging", "RMSE"], 1)` en el *bagging*): memorizan parte del entrenamiento, y por eso su error aparente no sirve como estimación.
+
+## Interpretación del modelo elegido
+
+```{r boot-coef}
+mco <- lm(f_loglog, data = train)                              # el modelo elegido, ajustado con todo el entrenamiento
+set.seed(semilla)
+rep_coef <- boot_coef(f_loglog, train, B_boot)                 # bootstrap de pares
+tab_coef <- cbind(coef = coef(mco), EE_boot = apply(rep_coef, 2, sd), t(apply(rep_coef, 2, ic95)),
+                  EE_formula = coef(summary(mco))[, "Std. Error"])
+razon_ee <- (tab_coef[, "EE_boot"] / tab_coef[, "EE_formula"])[-1]      # EE bootstrap / EE de la fórmula, sin el intercepto
+bp <- sapply(list(lm(TOTAL.VALUE ~ ., train), mco), function(m) lmtest::bptest(m)$statistic)  # Breusch–Pagan
+```
+
+\oculto{formato de la tabla 4}
+
+```{r tabla-coef, echo=FALSE, cache=FALSE}
+etq <- c("log(LOT.SQFT)" = "log(parcela)", "log(GROSS.AREA)" = "log(sup. construida)", "log(LIVING.AREA)" = "log(sup. habitable)",
+         FLOORS = "Plantas", REMODELRecent = "Reforma reciente", FIREPLACE = "Chimeneas", FULL.BATH = "Baños completos",
+         HALF.BATH = "Aseos", REMODELOld = "Reforma antigua", ROOMS = "Habitaciones", YR.BUILT = "Año de construcción",
+         BEDROOMS = "Dormitorios", KITCHEN = "Cocinas")
+tc <- tab_coef[names(etq), ]
+elast <- grepl("^log", rownames(tc))
+efecto <- ifelse(elast, paste0("+", num(100 * (1.10^tc[, "coef"] - 1), 1), "\\,\\% por +10\\,\\%"),
+                 paste0(ifelse(tc[, "coef"] > 0, "+", "−"), num(abs(100 * (exp(tc[, "coef"]) - 1)), 1), "\\,\\% por unidad"))
+efecto[names(etq) == "YR.BUILT"] <- paste0("+", num(100 * (exp(10 * tc["YR.BUILT", "coef"]) - 1), 1), "\\,\\% por década")
+sig <- tc[, 3] > 0 | tc[, 4] < 0
+tab <- cbind(etq, num(tc[, "coef"], 4), paste0("[", num(tc[, 3], 4), "; ", num(tc[, 4], 4), "]"),
+             efecto, num(tc[, "EE_boot"] / tc[, "EE_formula"], 2))
+tab[!sig, 1] <- paste0(tab[!sig, 1], "$^{\\dagger}$")
+tabla(tab, paste0("Coeficientes de MCO log-log con su IC \\textit{bootstrap} percentil del 95\\,\\% ",
+                  "(pares, $B=", B_boot, "$) y el efecto que implican sobre el valor. Cociente EE: error estándar \\textit{bootstrap} entre el de la fórmula de MCO. ",
+                  "$^{\\dagger}$El IC contiene el 0."),
+      "coef", align = "lrclr", row.names = FALSE, col.names = c("Característica", "Coef.", "IC 95\\,\\%", "Efecto sobre el valor", "Cociente EE"))
+```
+
+Los coeficientes de las superficies (tabla \ref{tab:coef}) son elasticidades: una casa con un 10 % más de parcela vale un `r num(100 * (1.10^tc["log(LOT.SQFT)", "coef"] - 1), 1)` % más, y con un 10 % más de superficie construida y habitable, en torno a un `r num(100 * (1.10^(tc["log(GROSS.AREA)", "coef"] + tc["log(LIVING.AREA)", "coef"]) - 1), 1)` %. Las tres elasticidades suman `r num(sum(tc[elast, "coef"]), 2)`, menos que 1: el valor crece menos que proporcionalmente con el tamaño, el rendimiento decreciente que la especificación en niveles no podía expresar y que explica la curvatura de la figura \ref{fig:eda}. Una planta más añade un `r num(100 * (exp(tc["FLOORS", "coef"]) - 1), 0)` %, una reforma reciente un `r num(100 * (exp(tc["REMODELRecent", "coef"]) - 1), 1)` % y cada baño o aseo cerca de un `r num(100 * (exp(tc["FULL.BATH", "coef"]) - 1), 1)` %. Los intervalos de dormitorios y cocinas contienen el 0: a igualdad de superficie y habitaciones no aportan información propia.
+
+El *bootstrap* corrige además la inferencia. Su error estándar es mayor que el de la fórmula de MCO en `r sum(razon_ee > 1)` de los `r length(razon_ee)` coeficientes (cociente mediano `r num(median(razon_ee), 2)`; `r num(max(razon_ee), 2)` en `r etq[[names(which.max(razon_ee))]]`). La fórmula supone varianza constante y los residuos no la tienen (anexo A), así que sus intervalos serían demasiado estrechos. El paso a log-log reduce mucho la heterocedasticidad —el estadístico de Breusch–Pagan cae de `r num(bp[[1]], 0)` a `r num(bp[[2]], 0)`—, pero no la elimina.
+
+## Una mejora puntual: *bagging* de los residuos
+
+El modelo elegido es una recta en logaritmos; el *bagging* capta no linealidades pero gasta sus árboles en reconstruir esa recta. @debon2026 combinan ambas virtudes en otro contexto: ajustan un modelo paramétrico interpretable y, después, un bosque aleatorio a sus residuos. Trasladamos la idea a nuestro problema con los métodos asignados: ajustamos MCO log-log, calculamos sus residuos $r=\log y-\widehat{\log y}$ y entrenamos un *bagging* que los predice a partir de $\boldsymbol x$; la predicción final es $\hat y=\exp\{\widehat{\log y}+\hat r(\boldsymbol x)\}$. Lo validamos con los mismos pliegues, reajustando las dos etapas en cada uno.
+
+```{r hibrido}
+ajustar_hibrido <- function(datos) {                 # MCO log-log + bagging de sus residuos
+  lineal <- lm(f_loglog, data = datos)
+  d_res  <- transform(datos[names(datos) != "TOTAL.VALUE"], residuo = residuals(lineal))
+  list(lineal = lineal, bag = ipred::bagging(residuo ~ ., data = d_res, nbagg = 100, control = control_bag))
+}
+predecir_hibrido <- function(h, datos) exp(predict(h$lineal, datos) + predict(h$bag, datos))
+set.seed(semilla)                                    # CV10 en los mismos pliegues
+cv_h <- sapply(folds, function(i) metricas_reg(y[-i], predecir_hibrido(ajustar_hibrido(train[i, ]), train[-i, ])))
+set.seed(semilla); hibrido <- ajustar_hibrido(train) # ajuste final con todo el entrenamiento
+```
+
+```{r hibrido-test, cache=FALSE}
+pred_h <- predecir_hibrido(hibrido, test); m_h <- metricas_reg(y_test, pred_h)
+set.seed(semilla)                                    # misma semilla: las mismas remuestras de test que en la tabla 3
+rep_h   <- boot_test(y_test, list(MCO = pred_test$MCO, Bagging = pred_test$Bagging, Hibrido = pred_h), B_boot)
+ic_h    <- ic95(rep_h$Hibrido[, "RMSE"])
+ic_gana <- sapply(c("MCO", "Bagging"), function(m) ic95(rep_h[[m]][, "RMSE"] - rep_h$Hibrido[, "RMSE"]))
+# Dependencia parcial de la corrección: media del residuo predicho al fijar una característica en cada valor
+set.seed(semilla); muestra <- train[sample(N, 600), ]
+dep_parcial <- function(v) {rej <- seq(quantile(train[[v]], 0.02), quantile(train[[v]], 0.98), length.out = 25)
+  data.frame(x = rej, efecto = sapply(rej, function(val) {d <- muestra; d[[v]] <- val; mean(predict(hibrido$bag, d))}))}
+pdps <- lapply(c(YR.BUILT = "YR.BUILT", LIVING.AREA = "LIVING.AREA", LOT.SQFT = "LOT.SQFT"), dep_parcial)
+```
+
+El híbrido obtiene un RMSE de CV de `r num(mean(cv_h["RMSE", ]), 1)` (EE `r num(sd(cv_h["RMSE", ]) / sqrt(ncol(cv_h)), 2)`) y de `r num(m_h[["RMSE"]], 1)` mil dólares en *test* (IC del 95 %: `r num(ic_h[1], 1)` a `r num(ic_h[2], 1)`), con un MAE de `r num(m_h[["MAE"]], 1)` y un MAPE del `r num(m_h[["MAPE"]], 1)` %. Mejora a MCO log-log en `r num(m_test["MCO", "RMSE"] - m_h[["RMSE"]], 1)` mil dólares de RMSE (IC pareado: `r num(ic_gana[1, "MCO"], 1)` a `r num(ic_gana[2, "MCO"], 1)`) y al *bagging* en `r num(m_test["Bagging", "RMSE"] - m_h[["RMSE"]], 1)` (IC: `r num(ic_gana[1, "Bagging"], 1)` a `r num(ic_gana[2, "Bagging"], 1)`). Ninguno de los dos intervalos contiene el 0: a diferencia del empate anterior, esta ventaja es real, y se da en las tres métricas. Ninguno de los dos ingredientes llega a ese resultado por separado.
+
+\oculto{figura 3}
+
+```{r fig-pdp, echo=FALSE, fig.height=2.5, cache=FALSE, fig.cap="Qué añade el \\textit{bagging} de residuos: corrección media (en \\%) que aplica al valor predicho por MCO log-log según (a) el año de construcción, (b) la superficie habitable y (c) la parcela (dependencia parcial, entre los percentiles 2 y 98 de cada variable)."}
+par(mfrow = c(1, 3), mar = c(3.6, 3.6, 1.6, 0.6), mgp = c(2.2, 0.7, 0), cex = 0.62, family = "sans")
+tit <- c(YR.BUILT = "(a) Año de construcción", LIVING.AREA = "(b) Superficie habitable (pies²)", LOT.SQFT = "(c) Parcela (pies²)")
+lim <- range(sapply(pdps, function(p) 100 * (exp(p$efecto) - 1)))
+for (v in names(pdps)) {
+  plot(pdps[[v]]$x, 100 * (exp(pdps[[v]]$efecto) - 1), type = "l", lwd = 2, col = col_opt, ylim = lim, main = tit[[v]],
+       xlab = "", ylab = "Corrección del valor (%)")
+  abline(h = 0, lty = 2); rug(quantile(train[[v]], 1:9 / 10), col = "grey50")
+}
+```
+
+La figura \ref{fig:fig-pdp} muestra de dónde sale la mejora. El modelo lineal supone que el valor crece de forma constante con el año de construcción, pero la corrección (a) no es monótona: sube para las casas del periodo de entreguerras, cae hasta un `r num(100 * (exp(min(pdps$YR.BUILT$efecto)) - 1), 1)` % en torno a `r round(pdps$YR.BUILT$x[which.min(pdps$YR.BUILT$efecto)])` y remonta hasta un `r num(100 * (exp(max(pdps$YR.BUILT$efecto)) - 1), 1)` % en las más recientes. Las viviendas de las décadas centrales del siglo XX valen menos de lo que predice la recta y las de obra nueva, más; una explicación plausible, que estos datos no permiten comprobar, es la distinta calidad constructiva de cada época. En las superficies (b, c) la corrección es pequeña en el rango central y actúa en los extremos, donde la elasticidad constante falla.
+
+# Discusión
+
+**Comparación de los modelos.** El resultado más llamativo es el buen papel del modelo de referencia. Con la especificación adecuada, MCO iguala al *bagging* y supera con claridad a kNN y al árbol; Elastic Net, que aquí degenera en MCO, no puede mejorarlo. No es un resultado general, sino propio de estos datos: muchas observaciones, pocas variables, colinealidad moderada y una relación casi lineal en logaritmos. En ese régimen la regularización no tiene varianza que reducir y los métodos locales desperdician la estructura global. La lección práctica es que pensar la forma funcional —de `r num(rmse_esp["MCO", "nivel"], 1)` a `r num(rmse_esp["MCO", "loglog"], 1)` de RMSE con solo tres logaritmos— rindió más que cambiar de algoritmo.
+
+**Interpretabilidad y sobreajuste.** El modelo elegido es además el más fácil de explicar a un contribuyente: una tabla de trece coeficientes con efectos en porcentaje. El árbol, que en teoría es el modelo interpretable por excelencia, necesita `r hojas(arb$finalModel)` hojas para ser competitivo, y el *bagging* no se puede leer. Los modelos de árboles sobreajustan el entrenamiento, pero la validación cruzada lo detecta y sus errores de CV y de *test* coinciden.
+
+**La mejora puntual.** El híbrido funciona porque reparte el trabajo: la recta en logaritmos aporta la tendencia global y los árboles, liberados de reconstruirla, se dedican a lo que la recta no puede expresar. Es la misma lógica con la que @debon2026 mejoran un modelo de mortalidad con un bosque aleatorio sobre sus residuos, y nuestros resultados indican que la idea se traslada bien a un problema muy distinto. Su coste es que la segunda capa ya no es una fórmula: quien necesite explicar cada tasación debe quedarse con MCO log-log.
+
+**Comparación con otros trabajos.** @shmueli2018 usan estos datos para ilustrar el proceso de modelización con una regresión lineal en niveles y una única partición. Ese planteamiento equivale a nuestra referencia en niveles (RMSE de *test* de `r num(metricas_reg(y_test, predecir(modelos$nivel$MCO, test))[["RMSE"]], 1)` mil dólares); la especificación log-log lo rebaja a `r num(m_test["MCO", "RMSE"], 1)` y el híbrido a `r num(m_h[["RMSE"]], 1)`, sin añadir ninguna variable.
+
+**Limitaciones.** (i) *La respuesta es una tasación, no un precio de venta.* El modelo aprende a reproducir el criterio de la oficina de tasación; predecirlo bien no garantiza acertar el precio de mercado. (ii) *Falta la ubicación.* No hay coordenadas ni calle, y los valores inmobiliarios presentan autocorrelación espacial: viviendas próximas se parecen en valor más de lo que explican sus características [@silvera2023]. Esa dependencia explica parte del error restante. (iii) *Un solo barrio y un solo año*: el modelo no es extrapolable a otros mercados ni a otro momento. (iv) *El test se ha usado para evaluar varios modelos*; la selección se hizo antes, por CV, pero las comparaciones pareadas son descriptivas y no están corregidas por multiplicidad.
+
+# Conclusiones
+
+1. **El valor de tasación de una vivienda de West Roxbury se predice con un error relativo medio del `r num(m_test["MCO", "MAPE"], 1)` %** (RMSE de `r num(m_test["MCO", "RMSE"], 1)` mil dólares en *test*) con una regresión lineal del logaritmo del valor sobre doce características físicas, con las superficies en logaritmos.
+2. **La especificación importa más que el algoritmo.** Elastic Net no mejora a MCO porque no hay varianza que reducir; kNN y el árbol son peores, y el *bootstrap* confirma que la diferencia es real; el *bagging* solo empata. Entre dos modelos empatados elegimos el que se puede leer.
+3. **La conclusión no depende de la métrica.** RMSE, MAE y MAPE coinciden en todo salvo en el orden entre MCO y *bagging*, que el intervalo *bootstrap* pareado declara indistinguibles.
+4. **Recomendaciones de uso.** Para explicar una tasación, usar MCO log-log y sus elasticidades, con los intervalos *bootstrap* de los coeficientes y no los de la fórmula. Si solo importa acertar, corregirlo con un *bagging* de sus residuos baja el RMSE a `r num(m_h[["RMSE"]], 1)` mil dólares. Antes de un uso fiscal real habría que añadir la ubicación y validar contra precios de venta.
+
+\printbibliography[title=Referencias]
+\renewcommand{\printbibliography}[1][]{}
+
+\newpage
+
+# Anexos {-}
+
+\small
+
+## A. Diagnóstico del modelo lineal {-}
+
+```{r anexo-diagnostico, echo=FALSE, fig.height=2.6, cache=FALSE, fig.cap="Residuos de MCO frente a valores ajustados en el entrenamiento, en niveles (a) y en la especificación log-log (b), con suavizado \\textit{lowess}. (c) Cuantiles de los residuos log-log frente a los de la normal."}
+m_niv <- lm(TOTAL.VALUE ~ ., train)
+par(mfrow = c(1, 3), mar = c(3.6, 3.6, 1.6, 0.6), mgp = c(2.2, 0.7, 0), cex = 0.62, family = "sans")
+plot(fitted(m_niv), residuals(m_niv), pch = 16, cex = 0.3, col = "#00000030", main = "(a) Niveles", xlab = "Valor ajustado (miles de USD)",
+     ylab = "Residuo (miles de USD)"); abline(h = 0, lty = 2); lines(lowess(fitted(m_niv), residuals(m_niv)), col = col_malo, lwd = 2)
+plot(fitted(mco), residuals(mco), pch = 16, cex = 0.3, col = "#00000030", main = "(b) Log-log", xlab = "log(valor) ajustado",
+     ylab = "Residuo (escala log)"); abline(h = 0, lty = 2); lines(lowess(fitted(mco), residuals(mco)), col = col_malo, lwd = 2)
+qqnorm(rstandard(mco), pch = 16, cex = 0.3, col = "#00000050", main = "(c) Q-Q log-log", xlab = "Cuantiles teóricos",
+       ylab = "Residuos estandarizados"); qqline(rstandard(mco), lty = 2)
+```
+
+En niveles (a) los residuos se curvan —el modelo infravalora las casas más baratas y las más caras— y se abren en abanico. En log-log (b) la curvatura desaparece y la dispersión es mucho más uniforme, aunque el contraste de Breusch–Pagan sigue rechazando la homocedasticidad ($p<0{,}001$). Las colas (c) son más pesadas que las de la normal. Ninguno de los dos incumplimientos afecta a la predicción, pero sí a la inferencia clásica, y por eso los intervalos de los coeficientes de la tabla \ref{tab:coef} son *bootstrap*.
+
+## B. Código oculto en el cuerpo {-}
+
+Código de apoyo (`R/funciones.R`): formato de números y tablas, colores y curva de validación.
+
+```{r anexo-funciones, code = readLines("R/funciones.R", encoding = "UTF-8"), eval=FALSE, cache=FALSE}
+```
+
+Código de las tablas y figuras, en orden de aparición:
+
+```{r anexo-codigo, ref.label = c("tabla-variables", "eda", "fig-hiper", "tabla-cv", "tabla-test", "tabla-coef", "fig-pdp", "anexo-diagnostico"), eval=FALSE, cache=FALSE}
+```
+
+```{r comprobacion, echo=FALSE, cache=FALSE}
+# Las cifras del resumen están escritas a mano: la compilación falla si dejan de coincidir con los resultados
+stopifnot(nrow(west) == 5801, num(m_test["MCO", "RMSE"], 1) == "42,4", num(m_test["MCO", "MAPE"], 1) == "8,1",
+          num(m_h[["RMSE"]], 1) == "39,9")
+```
